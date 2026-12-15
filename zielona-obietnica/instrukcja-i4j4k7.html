@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="pl" data-zi-ladowarka="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Zajęcia interaktywne</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#F2F0EB;color:#16181D;font:18px/1.4 system-ui,sans-serif}
+main{max-width:34em;padding:24px}input{width:100%;box-sizing:border-box;font:inherit;padding:10px;margin:12px 0}button{font:inherit;padding:10px 20px}</style>
+</head>
+<body><main id="zi-l"><p>…</p></main>
+<script>(() => {
+const WZOR_KLUCZA_PROW = /^[A-Za-z0-9_-]{43}$/;
+const PAMIEC_KLUCZA_PROW = "zi-prow-klucz";
+const NAPISY_LADOWARKI = {"brak":"Ta strona jest zaszyfrowana, a ta przeglądarka nie pamięta klucza. Otwórz ją z zakładki albo kodu QR z kluczem albo wklej link z kluczem poniżej. Trwająca sesja nie przepadnie.","klucz":"Nie udało się odszyfrować strony (zły link albo uszkodzony plik). Wklej aktualny link z kluczem.","plik":"Nie udało się pobrać zaszyfrowanej strony. Sprawdź internet i odśwież.","https":"Ta strona działa tylko pod adresem https (albo localhost).","otworz":"Otwórz"};
+const TYPY_ZASOBOW = {"jpg":"image/jpeg","jpeg":"image/jpeg","png":"image/png","webp":"image/webp","svg":"image/svg+xml","mp4":"video/mp4","mp3":"audio/mpeg","m4a":"audio/mp4"};
+const NARAZ_ZASOBOW = 4;
+function kluczZHasha(hash) {
+  const p = new URLSearchParams(String(hash || "").replace(/^#/, "")).get("p");
+  return p && WZOR_KLUCZA_PROW.test(p) ? p : null;
+}
+function hashBezKlucza(hash) {
+  const p = new URLSearchParams(String(hash || "").replace(/^#/, ""));
+  p.delete("p");
+  const reszta = p.toString();
+  return reszta ? `#${reszta}` : "";
+}
+function hashZKluczem(hash, klucz) {
+  const reszta = hashBezKlucza(hash).replace(/^#/, "");
+  return `#p=${klucz}${reszta ? `&${reszta}` : ""}`;
+}
+function reakcjaNaHash(hash, biezacyKlucz) {
+  const nowy = kluczZHasha(hash);
+  if (!nowy) return null;
+  return nowy === biezacyKlucz ? "zdejmij" : "przeladuj";
+}
+function sluchajHasha(biezacyKlucz) {
+  addEventListener("hashchange", () => {
+    const co = reakcjaNaHash(location.hash, biezacyKlucz);
+    if (co === "przeladuj") location.reload();
+    if (co === "zdejmij") history.replaceState(history.state, "", location.pathname + location.search + hashBezKlucza(location.hash));
+  });
+}
+function pamieciKlucza() {
+  const wynik = [];
+  for (const nazwa of ["localStorage", "sessionStorage"]) {
+    try { if (globalThis[nazwa]) wynik.push(globalThis[nazwa]); } catch (blad) { console.warn(`${nazwa} niedostępne`, blad); }
+  }
+  return wynik;
+}
+function kluczZPamieci() {
+  for (const p of pamieciKlucza()) {
+    try {
+      const k = p.getItem(PAMIEC_KLUCZA_PROW);
+      if (k && WZOR_KLUCZA_PROW.test(k)) return k;
+    } catch (blad) { console.warn("Pamięć klucza nieczytelna", blad); }
+  }
+  return null;
+}
+function zapamietajKlucz(klucz) {
+  let zapisany = false;
+  for (const p of pamieciKlucza()) {
+    try { p.setItem(PAMIEC_KLUCZA_PROW, klucz); zapisany = zapisany || p.getItem(PAMIEC_KLUCZA_PROW) === klucz; } catch (blad) { console.warn("Klucz nie zapamiętany", blad); }
+  }
+  return zapisany;
+}
+function kluczZWpisu(tekst) {
+  const t = String(tekst || "").trim();
+  if (WZOR_KLUCZA_PROW.test(t)) return t;
+  const i = t.indexOf("#");
+  return i >= 0 ? kluczZHasha(t.slice(i)) : null;
+}
+function rozszerzenie(plik) { return plik.split(".").pop().toLowerCase(); }
+function przepiszZasoby(html, zasoby) {
+  zasoby.forEach((z) => { if (!TYPY_ZASOBOW[rozszerzenie(z)]) throw new Error(`Nieobsługiwany typ zasobu: ${z}`); });
+  return zasoby.reduce((h, z) => h.split(`src="${z}"`).join(`src="data:," data-zi-szyfr="${z}"`), html);
+}
+function zBase64UrlProw(tekst) {
+  const s = atob(tekst.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (tekst.length % 4)) % 4));
+  return Uint8Array.from(s, (c) => c.charCodeAt(0));
+}
+async function odszyfrujPlik(klucz, adres, sciezka) {
+  const odp = await fetch(adres, { cache: "no-cache" });
+  if (!odp.ok) throw Object.assign(new Error(`Brak pliku ${adres} (${odp.status})`), { rodzaj: "plik" });
+  const bajty = new Uint8Array(await odp.arrayBuffer());
+  const k = await crypto.subtle.importKey("raw", zBase64UrlProw(klucz), "AES-GCM", false, ["decrypt"]);
+  try {
+    return await crypto.subtle.decrypt({ name: "AES-GCM", iv: bajty.subarray(0, 12), additionalData: new TextEncoder().encode(sciezka) }, k, bajty.subarray(12));
+  } catch (blad) {
+    throw Object.assign(new Error("Nie udało się odszyfrować"), { rodzaj: "klucz" });
+  }
+}
+function komunikatLadowarki(rodzaj) {
+  const m = document.getElementById("zi-l");
+  m.textContent = "";
+  const p = document.createElement("p");
+  p.textContent = NAPISY_LADOWARKI[rodzaj] || NAPISY_LADOWARKI.plik;
+  m.append(p);
+  if (rodzaj !== "brak" && rodzaj !== "klucz") return;
+  const pole = Object.assign(document.createElement("input"), { type: "text", placeholder: "https://…#p=…", autocomplete: "off" });
+  const przycisk = Object.assign(document.createElement("button"), { textContent: NAPISY_LADOWARKI.otworz });
+  przycisk.onclick = () => {
+    const k = kluczZWpisu(pole.value);
+    if (!k) return void (pole.value = "");
+    history.replaceState(history.state, "", location.pathname + location.search + hashZKluczem(location.hash, k));
+    location.reload();
+  };
+  m.append(pole, przycisk);
+}
+async function odszyfrujZasoby(klucz, katalog) {
+  const kolejka = [...document.querySelectorAll("[data-zi-szyfr]")];
+  const trzymane = [];
+  addEventListener("pagehide", () => trzymane.forEach((u) => URL.revokeObjectURL(u)));
+  const jeden = async (el) => {
+    const z = el.getAttribute("data-zi-szyfr");
+    try {
+      const dane = await odszyfrujPlik(klucz, `${z}.szyfr`, katalog + z);
+      const url = URL.createObjectURL(new Blob([dane], { type: TYPY_ZASOBOW[rozszerzenie(z)] }));
+      trzymane.push(url);
+      el.src = url;
+    } catch (blad) {
+      console.warn("Zasób nie odszyfrowany", z, blad);
+    }
+  };
+  const watek = async () => { while (kolejka.length) await jeden(kolejka.shift()); };
+  await Promise.all(Array.from({ length: NARAZ_ZASOBOW }, watek));
+}
+async function uruchomLadowarke({ plik, zasoby }) {
+  if (!globalThis.crypto || !crypto.subtle) return komunikatLadowarki("https");
+  const zAdresu = kluczZHasha(location.hash);
+  const klucz = zAdresu || kluczZPamieci();
+  sluchajHasha(klucz);
+  if (!klucz) return komunikatLadowarki("brak");
+  const nazwa = plik.split("/").pop();
+  let html;
+  try {
+    html = new TextDecoder().decode(await odszyfrujPlik(klucz, `${nazwa}.szyfr`, plik));
+  } catch (blad) {
+    return komunikatLadowarki(blad.rodzaj || "plik");
+  }
+  zapamietajKlucz(klucz);
+  if (zAdresu) history.replaceState(history.state, "", location.pathname + location.search + hashBezKlucza(location.hash));
+  document.open();
+  document.write(przepiszZasoby(html, zasoby));
+  document.close();
+  sluchajHasha(klucz);
+  if (zasoby.length) await odszyfrujZasoby(klucz, plik.slice(0, plik.length - nazwa.length));
+}
+uruchomLadowarke({"plik":"zielona-obietnica/instrukcja-i4j4k7.html","zasoby":[]});
+})();</script>
+</body>
+</html>
